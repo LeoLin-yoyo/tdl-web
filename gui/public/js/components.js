@@ -5,23 +5,14 @@ import { api, esc, fmtBytes, fmtDur, fmtTime, modal, toast, notify, store, loadC
 // ---- task card ---------------------------------------------------------------
 
 function itemRow(it) {
-  // The card already carries a progress bar, so the row shows the numbers that
-  // the bar cannot: current speed while running, and the final size when done.
-  const right = it.state === 'done'
-    ? fmtBytes(it.size || it.total)
-    : `${fmtBytes(it.done)}${it.total ? ' / ' + fmtBytes(it.total) : ''}`;
-  const speed = it.state === 'active'
-    ? `<span class="item-speed">${esc(it.speed || '—')}${it.etaMs > 0 ? ` · 剩 ${fmtDur(it.etaMs)}` : ''}</span>`
-    : '';
-  // tdl reports the absolute destination path in its progress line
+  // The card's stats line already carries bytes / speed / ETA, so the row only
+  // shows the file identity: its name and the absolute path tdl reported.
   const pathLine = it.path
     ? `<div class="item-path mono" title="${esc(it.path)}">${esc(it.path)}</div>`
     : '';
   return `
     <div class="item-row state-${esc(it.state)}">
       <div class="name" title="${esc(it.label || it.name)}">${esc(it.label || it.name)}</div>
-      <div class="meta">${esc(right)}</div>
-      <div class="meta">${speed}</div>
       ${pathLine}
     </div>`;
 }
