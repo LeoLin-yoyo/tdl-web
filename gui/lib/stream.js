@@ -750,7 +750,7 @@ class FileStreamer {
       // 提前并行既把在途请求数从 2 抬到 RUSH_BLOCKS×2，又让数据进了缓存，
       // 不做无用功。
       //
-      // 注意：这里不能直接用 fetchBlock —— 它会按失败结果触发 AIMD 缩池，
+      // 注意：这里不能直接用 fetchCachedBlock —— 它会按失败结果触发 AIMD 缩池，
       // 而这是"锦上添花"的预取，失败不该反过来惩罚池子宽度。故只发原始
       // 范围请求，成功就顺手塞进缓存，失败静默丢弃（真正需要时会按常规
       // 路径重取）。
@@ -861,7 +861,9 @@ class FileStreamer {
     throw new Error(serveDl.describeFetchError(lastErr || new Error('fetch failed')));
   }
 
-  async fetchBlock(blk) {
+  // Named distinctly from serve-dl.js's fetchBlock: this one fetches one block
+  // into the memory LRU, the other writes a block into a .part file.
+  async fetchCachedBlock(blk) {
     const start = blk * BLOCK;
     const end = Math.min(start + BLOCK, this.total) - 1;
     try {
@@ -926,26 +928,42 @@ class FileStreamer {
     }
   }
 
+  // One prefetched block: skip when it is already cached / in flight, otherwise
+  // fetch it and keep the promise in `inflight` so the urgent path can await it
+  // instead of starting a duplicate request.
+  async prefetchBlock(blk) {
+    this.queued.delete(blk);
+    if (this.mem.has(blk) || this.inflight.has(blk)) return;
+    if (await this.sourceFor(blk)) return;
+    const q = this.fetchCachedBlock(blk).finally(() => this.inflight.delete(blk));
+    this.inflight.set(blk, q);
+    await q;
+  }
+
   // Each worker keeps PIPELINE_DEPTH blocks in flight: it starts the next
   // block BEFORE awaiting the previous one, so a single slow fetch no longer
   // serialises its worker. Combined with `pool` workers this keeps up to
   // pool × PIPELINE_DEPTH requests outstanding, which is what hides the
   // per-request RTT that dominates at 1MiB block sizes.
   async workerLoop() {
-    const pending = new Set();
+    // Count of started-but-unsettled prefetches. A one-shot wake-up promise
+    // (rather than a Set of promises) is enough: the worker only needs to know
+    // *that* something finished, and not keeping references lets settled
+    // promises be collected.
+    let inFlight = 0;
+    let wake = null;
+    const wakeWorker = () => {
+      if (!wake) return;
+      const w = wake;
+      wake = null;
+      w();
+    };
 
     const start = (blk) => {
-      let p;
-      p = (async () => {
-        this.queued.delete(blk);
-        if (this.mem.has(blk) || this.inflight.has(blk)) return;
-        if (await this.sourceFor(blk)) return;
-        const q = this.fetchBlock(blk).finally(() => this.inflight.delete(blk));
-        this.inflight.set(blk, q);
-        await q;
-      })().catch(() => { /* a missed prefetch block is refetched on demand */ })
-        .finally(() => pending.delete(p));
-      pending.add(p);
+      inFlight++;
+      this.prefetchBlock(blk)
+        .catch(() => { /* a missed prefetch block is refetched on demand */ })
+        .finally(() => { inFlight--; wakeWorker(); });
     };
 
     try {
@@ -956,9 +974,14 @@ class FileStreamer {
         // every in-flight block and the first bytes arrived minutes late.
         // AIMD shrink sheds surplus workers here: over-cap workers with an
         // empty pipeline leave (in-flight work always finishes first).
-        while (pending.size < PIPELINE_DEPTH && this.queue.length && !this.urgent
+        while (inFlight < PIPELINE_DEPTH && this.queue.length && !this.urgent
                && this.workers <= this.ramp) start(this.queue.shift());
-        if (pending.size) { await Promise.race(pending); pausedFor = 0; continue; }
+        if (inFlight > 0) {
+          // Wait until at least one prefetch settles, then top the pipeline up.
+          await new Promise((resolve) => { wake = resolve; });
+          pausedFor = 0;
+          continue;
+        }
         if (!this.queue.length || this.workers > this.ramp) break; // done / shed
         // Paused by an urgent fetch with an empty pipeline. Wait for it to
         // finish instead of returning — returning here made schedule()'s
