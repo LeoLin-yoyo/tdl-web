@@ -379,6 +379,7 @@ function pickLink() {
 
 function handleSocksClient(sock) {
   state.total++;
+  const t0 = Date.now();
   let phase = 'greeting';
   let proxySock = null;
   let closed = false;
@@ -386,6 +387,7 @@ function handleSocksClient(sock) {
   // gotd fires its first MTProto packet immediately after the CONNECT reply,
   // which is routinely BEFORE the faketls handshake finishes
   const pending = [];
+  dbg(`conn open ${t0}`);
 
   const fail = (msg) => {
     if (closed) return;
@@ -394,8 +396,9 @@ function handleSocksClient(sock) {
     if (proxySock) { try { proxySock.destroy(); } catch { /* gone */ } }
   };
 
-  sock.on('error', () => fail('本地连接异常'));
+  sock.on('error', (e) => { dbg(`sock err +${Date.now() - t0}ms ${e.message}`); fail('本地连接异常'); });
   sock.on('close', () => {
+    dbg(`sock close +${Date.now() - t0}ms phase=${phase}`);
     closed = true;
     if (state.active > 0) state.active--;
     if (proxySock) { try { proxySock.destroy(); } catch { /* gone */ } }
@@ -434,6 +437,7 @@ function handleSocksClient(sock) {
     if (!link) return fail('没有可用的 MTProto 链接');
     const dc = dcIdFor(host);
     phase = 'connecting';
+    dbg(`CONNECT ${host}:${port} +${Date.now() - t0}ms pending=${pending.length}`);
 
     connectTunnel(link, dc).then(({ sock: ps, tunnel, tls }) => {
       proxySock = ps;
@@ -477,8 +481,8 @@ function handleSocksClient(sock) {
         if (!sawP2C) { sawP2C = true; dbg('proxy→client first', c.subarray(0, 24).toString('hex')); }
         onDownlink(c);
       });
-      ps.on('error', (e) => { dbg('proxy err', e.message); fail('MTProto 服务器连接异常'); });
-      ps.on('close', () => { dbg('proxy closed'); try { sock.destroy(); } catch { /* gone */ } });
+      ps.on('error', (e) => { dbg(`proxy err +${Date.now() - t0}ms`, e.message); fail('MTProto 服务器连接异常'); });
+      ps.on('close', () => { dbg(`proxy closed +${Date.now() - t0}ms`); try { sock.destroy(); } catch { /* gone */ } });
     }).catch((e) => {
       dbg('tunnel fail', e.message);
       fail(`MTProto 隧道建立失败: ${e.message}`);

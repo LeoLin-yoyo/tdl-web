@@ -221,12 +221,10 @@ details.adv .adv-body { padding-top: 10px; }
 .task-source a:hover { text-decoration: underline; }
 .task-source .task-source-file { color: var(--muted); }
 .item-row {
-  display: grid; grid-template-columns: 1fr 130px 82px; gap: 12px; align-items: center;
+  display: grid; grid-template-columns: 1fr; gap: 2px; align-items: center;
   padding: 6px 0; border-top: 1px solid var(--border-soft); font-size: 12.3px;
 }
 .item-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
-.item-row .meta { color: var(--muted); font-size: 11.5px; text-align: right; white-space: nowrap; }
-.item-row .item-speed { color: var(--accent); font-variant-numeric: tabular-nums; }
 /* absolute destination path reported by tdl, spanning the full row */
 .item-row .item-path {
   grid-column: 1 / -1; font-size: 10.8px; color: var(--muted); opacity: .85;
@@ -554,6 +552,43 @@ details.adv .adv-body { padding-top: 10px; }
 .player-shell:fullscreen .pl-dragbar,
 .player-shell:fullscreen .pl-resize { display: none; }
 
+/* ---- 设置页：分页 tab ---------------------------------------------------- */
+.tabs {
+  display: flex; gap: 4px; margin-bottom: 16px;
+  border-bottom: 1px solid var(--border-soft); padding-bottom: 0;
+}
+.tab {
+  background: none; border: none; border-bottom: 2px solid transparent;
+  color: var(--muted); font-family: var(--font); font-size: 13.5px;
+  padding: 9px 16px; cursor: pointer; transition: color .15s, border-color .15s;
+  border-radius: 8px 8px 0 0; margin-bottom: -1px;
+}
+.tab:hover { color: var(--text); background: rgba(255,255,255,.03); }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.tab-panel { display: none; }
+.tab-panel.active { display: block; }
+/* 手机端 tab 平分宽度，避免两个词挤在一起点不准 */
+@media (max-width: 640px) {
+  .tabs { gap: 0; }
+  .tab { flex: 1; text-align: center; padding: 11px 8px; }
+}
+
+/* ---- 设置页：代理模式（三选一）------------------------------------------ */
+.proxy-mode-row { display: grid; gap: 10px; grid-template-columns: repeat(3, 1fr); }
+@media (max-width: 860px) { .proxy-mode-row { grid-template-columns: 1fr; } }
+.mode-opt {
+  display: grid; grid-template-columns: auto 1fr; gap: 4px 10px;
+  align-items: start; padding: 12px 14px; cursor: pointer;
+  background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.08);
+  border-radius: 8px; transition: border-color .15s, background .15s;
+}
+.mode-opt:hover { border-color: var(--border); background: rgba(255,255,255,.05); }
+/* 选中的那项整体高亮，让「哪个生效」一眼可见 */
+.mode-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.mode-opt input { margin-top: 3px; }
+.mode-name { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.mode-desc { grid-column: 2; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+
 /* ---- 设置页：容量使用情况 ------------------------------------------------ */
 .usage-panel {
   background: rgba(255,255,255,.03);
@@ -574,6 +609,15 @@ details.adv .adv-body { padding-top: 10px; }
 /* 接近或超过上限时变红，让用户一眼看出该清理了 */
 .usage-fill.danger { background: linear-gradient(90deg, #e0563f, #ff8a65); }
 .usage-nums { font-size: 12.5px; line-height: 1.9; }
+
+/* 订阅节点清单：节点可能有几百个，限制高度内部滚动，别把整页撑长。
+   表头吸顶，否则滚到中间就不知道哪列是什么了。 */
+.sub-node-table { max-height: 320px; overflow-y: auto; margin-top: 10px; padding-right: 4px; }
+.sub-node-table .table th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--panel); /* 吸顶时必须有不透明底色，否则正文会透上来 */
+}
+.sub-node-table .table td, .sub-node-table .table th { padding: 6px 8px; font-size: 12.5px; }
 
 /* ---- 文件管理器 ---------------------------------------------------------- */
 .fm-toolbar {

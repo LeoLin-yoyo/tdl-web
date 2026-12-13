@@ -67,6 +67,8 @@ desktop.ini
 *.swp
 *~
 .mimosa/
+# 本地 AI 助手工作目录（截图/临时产物）
+.zcode/
 .gitignore.bak
 
 # ---- 本地部署产物（不应提交） ----

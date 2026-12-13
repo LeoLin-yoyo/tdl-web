@@ -19,6 +19,9 @@ const tdlfetch = require('./lib/tdlfetch');
 const auth = require('./lib/auth');
 const qrrender = require('./lib/qrrender');
 const office = require('./lib/office');
+const subscription = require('./lib/subscription');
+const nodeScheduler = require('./lib/node-scheduler');
+const kernel = require('./lib/kernel');
 
 // 认证初始化：迁移旧账号 / 按环境变量引导建号。
 // 返回是否需要登录 —— 只有 data/auth.json 存在且有值时才需要（见 lib/auth.js）。
@@ -233,6 +236,8 @@ function syncMtprotoBridge() {
     .catch((e) => { console.error(`[mtproto] ${e.message}`); });
 }
 setTimeout(() => { syncMtprotoBridge(); }, 1500);
+// 节点代理自动选优：与 MTProto 桥同样的启动期恢复
+setTimeout(() => { try { nodeScheduler.sync(); } catch (e) { console.error(`[node-proxy] ${e.message}`); } }, 4000);
 
 // ---- API router --------------------------------------------------------------
 
@@ -381,6 +386,7 @@ async function api(req, res, pathname, searchParams) {
     // a changed tdl path must take effect immediately, not after a restart
     resolveTdl();
     syncMtprotoBridge(); // the MTProto bridge follows the saved settings too
+    nodeScheduler.sync(); // 节点代理的自动选优定时器同样跟随设置
     return sendJson(res, 200, {
       ...configPayload(),
       tdlPath: global.TDL_PATH,
@@ -401,6 +407,87 @@ async function api(req, res, pathname, searchParams) {
     } catch (e) {
       return sendJson(res, 200, { ok: false, error: String(e.message || e) });
     }
+  }
+  // ---- 节点代理：订阅解析（lib/subscription.js）----
+  //
+  // 服务端会真的去请求用户填的订阅地址，所以目标校验在 lib/subscription.js
+  // 里做（只放行公网 http/https，逐跳重校验）。返回的只是展示用的清单：
+  // 凭据字段（uuid/password）不下发到页面。
+  if (method === 'POST' && p === '/api/proxy/subscription') {
+    const body = await readBody(req);
+    const cfg = config.load();
+    const urls = String(body.urls == null ? cfg.proxySubscriptions : body.urls)
+      .split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    if (!urls.length) return sendJson(res, 400, { error: '请先填写订阅地址' });
+    if (urls.length > 10) return sendJson(res, 400, { error: '一次最多解析 10 个订阅地址' });
+    // 订阅站通常自身也需要翻墙才能访问；useProxy 默认跟随配置
+    const useProxy = body.useProxy == null ? !!cfg.proxySubUseProxy : !!body.useProxy;
+    const proxy = useProxy ? String(cfg.proxy || '') : '';
+    const results = [];
+    for (const url of urls) {
+      try {
+        results.push({ url, ok: true, ...(await subscription.fetchSubscription(url, { proxy })) });
+      } catch (e) {
+        results.push({ url, ok: false, error: String(e.message || e) });
+      }
+    }
+    const total = results.reduce((n, r) => n + (r.ok ? r.count : 0), 0);
+    return sendJson(res, 200, { results, total, useProxy, proxy });
+  }
+  // ---- 节点代理：测速选优（lib/node-scheduler.js）----
+  //
+  // 「测速」只做 TCP/TLS 连通性与延迟，不解析协议；「自动选优」由调度器
+  // 按 nodeSelectIntervalMin 定时重跑并切换最优节点。
+  if (method === 'POST' && p === '/api/proxy/nodes/probe') {
+    const body = await readBody(req);
+    const cfg = config.load();
+    try {
+      const r = await nodeScheduler.runOnce({
+        urls: body.urls,
+        useProxy: body.useProxy,
+        limit: body.limit == null ? cfg.nodeProbeLimit : Number(body.limit),
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        best: r.best,
+        nodeCount: r.nodeCount,
+        ranked: r.ranked.slice(0, 300),
+      });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: String(e.message || e) });
+    }
+  }
+  if (method === 'GET' && p === '/api/proxy/nodes/state') {
+    return sendJson(res, 200, nodeScheduler.publicState());
+  }
+  // 内核探测：设置页用来提示「本机有没有可用的 mihomo」
+  if (method === 'GET' && p === '/api/proxy/kernel/status') {
+    const live = await kernel.liveStatus();
+    return sendJson(res, 200, { ...live, detected: kernel.findKernel() });
+  }
+  // 手动重启内核（改完节点/订阅后不必等下一轮自动选优）
+  if (method === 'POST' && p === '/api/proxy/kernel/restart') {
+    try {
+      await nodeScheduler.runOnce({});
+      return sendJson(res, 200, { ok: true, state: nodeScheduler.publicState() });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: String(e.message || e) });
+    }
+  }
+  if (method === 'POST' && p === '/api/proxy/kernel/stop') {
+    kernel.stop();
+    return sendJson(res, 200, { ok: true, state: nodeScheduler.publicState() });
+  }
+  // 立即应用当前选中的节点（把状态落盘并让调度器重排定时器）
+  if (method === 'POST' && p === '/api/proxy/nodes/apply') {
+    const cfg = config.load();
+    nodeScheduler.sync();
+    return sendJson(res, 200, {
+      ok: true,
+      proxyMode: cfg.proxyMode,
+      nodeLocalPort: cfg.nodeLocalPort,
+      state: nodeScheduler.publicState(),
+    });
   }
   // ---- tdl auto-download (lib/tdlfetch.js) ----
   if (method === 'GET' && p === '/api/tdl/status') {

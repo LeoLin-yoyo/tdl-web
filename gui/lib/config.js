@@ -129,6 +129,37 @@ const DEFAULTS = {
   mtprotoLinks: '',
   // 本地桥接监听端口。
   mtprotoPort: 8565,
+
+  // ---- 节点代理（订阅）------------------------------------------------------
+  //
+  // 机场订阅地址，一行一条。存下来只为「刷新」时不必重新粘贴；解析出的
+  // 节点清单本身不落盘（现抓现解析，避免把过期数据当成当前状态展示）。
+  proxySubscriptions: '',
+  // 抓订阅时是否套用上面的 --proxy。订阅站常被墙，直连多半拿不到。
+  proxySubUseProxy: true,
+
+  // ---- 代理模式（三选一）----------------------------------------------------
+  //
+  // tdl 只有一条 --proxy 出口，三个来源同时开启会互相覆盖、语义不明。
+  // 这里用一个显式枚举决定「谁生效」，避免用户勾了多个后猜不出实际走了哪条：
+  //   direct  —— 用上面填的 --proxy（默认，保持原有行为）
+  //   mtproto —— 用本地 MTProto 桥
+  //   node    —— 用订阅里选出的节点
+  proxyMode: 'direct',
+  // 节点代理：是否开启自动选优（定时测速 + 自动切换最优节点）
+  nodeAutoSelect: false,
+  // 自动选优间隔（分钟）。太短会持续打满连接、也容易被机场判定为滥用。
+  nodeSelectIntervalMin: 30,
+  // 每次选优最多测多少个节点（0 = 全部）。节点很多时限制一下能显著缩短耗时。
+  nodeProbeLimit: 60,
+  // 外部内核提供的本地 socks5 端口（节点代理模式下 tdl 的 --proxy 指向它）。
+  // 0 = 由程序自动挑一个空闲端口（内核由 lib/kernel.js 拉起）。
+  nodeLocalPort: 0,
+  // mihomo 内核可执行文件路径。留空 = 自动检测常见安装位置（Mihomo Party、
+  // Clash Verge 等），再退回 PATH 上的 mihomo。
+  kernelPath: '',
+  // 节点代理模式下是否由本程序拉起内核。关掉它就只做测速不承载流量。
+  kernelAutoStart: true,
 };
 
 // 受管目录的默认位置：gui/data/managed。
@@ -258,6 +289,31 @@ function save(patch) {
   next.mtprotoLinks = String(next.mtprotoLinks == null ? '' : next.mtprotoLinks).trim();
   next.mtprotoPort = clamp(next.mtprotoPort, DEFAULTS.mtprotoPort, 1024, 65535);
 
+  // ---- 节点代理（订阅）----
+  next.proxySubscriptions = String(next.proxySubscriptions == null ? '' : next.proxySubscriptions).trim();
+  next.proxySubUseProxy = next.proxySubUseProxy === true || next.proxySubUseProxy === 'true';
+
+  // ---- 代理模式（三选一）----
+  // 只接受枚举里的值，其余一律退回 direct —— 免得手改配置后出现
+  // 「模式是个不认识的字符串、--proxy 变成空」这种难查的问题。
+  next.proxyMode = ['direct', 'mtproto', 'node'].includes(next.proxyMode) ? next.proxyMode : 'direct';
+  next.nodeAutoSelect = next.nodeAutoSelect === true || next.nodeAutoSelect === 'true';
+  next.nodeSelectIntervalMin = clamp(next.nodeSelectIntervalMin, DEFAULTS.nodeSelectIntervalMin, 1, 1440);
+  next.nodeProbeLimit = clamp(next.nodeProbeLimit, DEFAULTS.nodeProbeLimit, 0, 2000);
+  next.nodeLocalPort = clamp(next.nodeLocalPort, 0, 0, 65535);
+  next.kernelPath = String(next.kernelPath == null ? '' : next.kernelPath).trim();
+  next.kernelAutoStart = next.kernelAutoStart === true || next.kernelAutoStart === 'true';
+
+  // 互斥归一化：MTProto 桥的启用标记跟随 proxyMode，避免「模式是 direct
+  // 但 mtprotoEnabled 仍为 true」这种自相矛盾的状态。保留用户填的链接与
+  // 端口，只是决定它要不要真的接管 --proxy。
+  next.mtprotoEnabled = next.proxyMode === 'mtproto';
+  if (next.proxyMode === 'node' && !next.nodeLocalPort) {
+    // 没有本地内核端口时，节点模式无法承载流量。不改用户的选择，只在
+    // 日志里提示（前端也会显式说明），避免静默把模式改回 direct。
+    console.warn('[config] 节点代理模式已选，但未配置本地内核端口，tdl 将退回使用 --proxy');
+  }
+
   cache = next;
 
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -297,12 +353,29 @@ function downloadDefaults() {
 // Runtime knobs derived from config.
 function globalArgs(cfg) {
   const args = [];
-  // MTProto 桥启用且有合法链接时，--proxy 指向本地桥（lib/mtproto.js 负责
-  // 桥的启停）。懒加载避免 config ↔ mtproto 的加载期耦合。
+  // --proxy 由 proxyMode 决定（三选一，见 config.js 的默认值说明）：
+  //   mtproto → 本地 MTProto 桥；node → 外部内核的本地 socks5；direct → 用户填的代理。
+  // 懒加载避免 config ↔ mtproto 的加载期耦合。
   let proxy = cfg.proxy;
-  if (cfg.mtprotoEnabled) {
+  const mode = cfg.proxyMode || 'direct';
+  if (mode === 'mtproto') {
     const { parseLinks } = require('./mtproto');
     if (parseLinks(cfg.mtprotoLinks).length) proxy = `socks5://127.0.0.1:${cfg.mtprotoPort}`;
+  } else if (mode === 'node') {
+    // 节点模式：tdl 指向本地内核的 socks5。端口由 kernel.js 拉起内核时
+    // 确定并回写到 cfg（见 node-scheduler.runOnce）。
+    //
+    // 关键：端口为 0 时**不能**退回 cfg.proxy —— 那个代理很可能正是用户
+    // 关掉的那个（这正是他们切到节点模式的原因），退回去等于悄悄用一条
+    // 已经不通的线路，表现为「下载速度 0」且毫无提示。这里直接不传
+    // --proxy，让 tdl 直连失败并报错，比静默走死路好定位。
+    const port = Number(cfg.nodeLocalPort) || 0;
+    if (port > 0) {
+      proxy = `socks5://127.0.0.1:${port}`;
+    } else {
+      proxy = '';
+      console.warn('[config] 节点代理模式：内核尚未就绪（端口未分配），本次调用不带 --proxy');
+    }
   }
   if (proxy) args.push('--proxy', proxy);
   if (cfg.ns) args.push('--ns', cfg.ns);

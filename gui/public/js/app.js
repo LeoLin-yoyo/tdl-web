@@ -232,7 +232,10 @@ export async function navigate() {
   const page = routes[hash] || routes['/dashboard'];
   currentPath = hash;
   document.querySelectorAll('#nav a').forEach((a) => {
-    a.classList.toggle('active', a.getAttribute('href') === `#${hash}`);
+    const href = a.getAttribute('href') || '';
+    // 子路径也算命中：`#/settings/proxy` 时侧边栏的「设置」仍要高亮
+    const path = href.replace(/^#/, '');
+    a.classList.toggle('active', href === `#${hash}` || (path && hash.startsWith(`${path}/`)));
   });
   document.getElementById('page-title').textContent = page.title;
   const view = document.getElementById('view');
