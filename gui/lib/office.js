@@ -65,7 +65,7 @@ function available() {
 }
 
 function cacheKey(target, st) {
-  const h = crypto.createHash('sha1');
+  const h = crypto.createHash('sha256');
   h.update(path.resolve(target));
   h.update(String(st.size));
   h.update(String(Math.round(st.mtimeMs)));
